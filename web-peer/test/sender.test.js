@@ -83,6 +83,38 @@ test('a declined send keeps its staged files so it can be sent again', async () 
   assert.equal(fs.existsSync(meta.path), true);
 });
 
+test('removing a send that did not finish from the list deletes its staged files', async () => {
+  const sender = new Sender(state, fakeClient(409));
+  const meta = await stage(sender, 'TICKET.png');
+  const job = sender.send({ fingerprint: PHONE.fingerprint, stagedIds: [meta.id] });
+  await settle(job);
+  assert.equal(job.status, 'busy');
+
+  assert.equal(sender.dismiss(job.id), true);
+
+  assert.equal(sender.staged.has(meta.id), false);
+  await gone(meta.path);
+});
+
+test('a resend keeps the staged files while the old record is removed', async () => {
+  const sender = new Sender(state, fakeClient(409));
+  const meta = await stage(sender, 'TICKET.png');
+  const first = sender.send({ fingerprint: PHONE.fingerprint, stagedIds: [meta.id] });
+  await settle(first);
+
+  // 網頁的「重送」：先用同一批暫存檔開新的一筆，再移除舊紀錄
+  sender.client = fakeClient('accept');
+  const again = sender.send({ fingerprint: PHONE.fingerprint, stagedIds: [meta.id] });
+  sender.dismiss(first.id);
+  assert.equal(sender.staged.has(meta.id), true, 'still needed by the resend');
+
+  await settle(again);
+  assert.equal(again.status, 'done');
+  assert.equal(again.files[0].status, 'finished');
+  assert.equal(sender.staged.has(meta.id), false);
+  await gone(meta.path);
+});
+
 test('a staged file another unfinished send still uses is kept', async () => {
   const sender = new Sender(state, fakeClient('accept'));
   const meta = await stage(sender, 'TICKET.png');

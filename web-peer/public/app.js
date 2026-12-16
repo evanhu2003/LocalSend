@@ -18,7 +18,7 @@ let selectedDevice = null;
 let tab = 'files';
 let aliasDirty = false;
 const selection = []; // { key, file, stagedId, progress, status, error, xhr }
-const jobPayloads = new Map(); // jobId → 送出內容（輸入 PIN 後重送用）
+const jobPayloads = new Map(); // jobId → 送出內容（重送文字訊息用）
 const baseTitle = document.title;
 
 function fmtSize(n) {
@@ -73,7 +73,7 @@ function connect() {
   const es = new EventSource('/api/events');
   es.addEventListener('open', () => { $('conn').textContent = '已連線'; $('conn').className = 'conn on'; });
   es.addEventListener('error', () => { $('conn').textContent = '與本機服務中斷，重新連線中…'; $('conn').className = 'conn off'; });
-  es.addEventListener('state', (e) => { state = JSON.parse(e.data); dropSentFromSelection(); render(); });
+  es.addEventListener('state', (e) => { state = JSON.parse(e.data); render(); });
   es.addEventListener('notice', (e) => {
     const n = JSON.parse(e.data);
     toast(n.text, n.level === 'incoming' ? 'info' : n.level);
@@ -173,22 +173,32 @@ function renderJobs() {
     const actions = [];
     if (active) actions.push(el('button', { class: 'btn small danger', onclick: () => api('POST', `/api/send/${j.id}/cancel`).catch((e) => toast(e.message, 'warn')) }, '取消'));
     if (j.status === 'pin_required') actions.push(el('button', { class: 'btn small primary', onclick: () => retryWithPin(j) }, '輸入 PIN'));
+    if (RESENDABLE.includes(j.status) && resendPayload(j)) actions.push(el('button', { class: 'btn small', title: '用同一批檔案再傳一次', onclick: () => resend(j) }, '重送'));
     if (!active) actions.push(el('button', { class: 'btn small ghost', title: '從列表移除', onclick: () => api('POST', `/api/send/${j.id}/dismiss`).catch(() => {}) }, '✕'));
     const li = el('li', { class: 'job' },
       el('div', { class: 'job-head' },
         el('div', {}, el('strong', {}, j.isText ? '文字訊息' : `${j.files.length} 個檔案`), ' → ', j.target.alias),
         el('div', { class: 'row', style: 'margin:0' }, el('span', { class: `badge ${cls}` }, label), ...actions)),
       j.message && !active ? el('div', { class: 'muted small' }, j.message) : null,
-      j.status === 'waiting' ? el('div', { class: 'muted small' }, '請在手錶上按「接受」') : null,
+      j.status === 'waiting' ? el('div', { class: 'muted small' }, '請在對方裝置上按「接受」') : null,
       j.status === 'sending' || (j.status !== 'waiting' && !j.isText && j.files.length) ? bar(sent / total, j.status === 'failed') : null,
       j.status === 'sending' ? el('div', { class: 'muted small' }, `${fmtSize(sent)} / ${fmtSize(total)}`) : null,
-      !j.isText && (j.status === 'sending' || j.status === 'failed')
+      // 每一筆都列出檔名：傳完後已選清單會清空，只剩這裡看得出傳了哪些檔案
+      !j.isText && j.files.length
         ? el('ul', { class: 'filelist compact' }, j.files.map((f) => el('li', {},
           el('span', { class: 'fname', title: f.fileName }, f.fileName),
-          el('span', { class: 'fsize' }, fileStatusLabel(f)))))
+          el('span', { class: 'fsize' }, jobFileLabel(j, f, active)))))
         : null);
     ul.append(li);
   }
+}
+
+function jobFileLabel(job, f, active) {
+  // 取消時沒傳完的檔案會被標成 failed（沒有錯誤訊息）
+  if (job.status === 'cancelled' && f.status === 'failed' && !f.error) return '已取消';
+  // 被拒、對方忙碌、要 PIN 等：檔案根本沒開始傳
+  if (!active && f.status === 'pending') return '未傳送';
+  return fileStatusLabel(f);
 }
 
 function fileStatusLabel(f) {
@@ -202,18 +212,31 @@ function fileStatusLabel(f) {
   }
 }
 
-async function retryWithPin(job) {
-  const payload = jobPayloads.get(job.id);
+// 沒傳成功的紀錄可以「重送」：按下傳送時檔案已離開待傳送清單，只能從這裡再傳一次
+const RESENDABLE = ['failed', 'rejected', 'busy', 'cancelled'];
+
+function resendPayload(job) {
+  if (job.isText) return jobPayloads.get(job.id) ?? null; // 文字內容只留在送出它的這個分頁
+  return job.stagedIds?.length ? { fingerprint: job.target.fingerprint, stagedIds: job.stagedIds } : null;
+}
+
+async function resend(job, pin = null) {
+  const payload = resendPayload(job);
   if (!payload) return toast('無法重送，請重新選擇檔案再傳一次', 'warn');
-  const pin = prompt(`「${job.target.alias}」要求輸入 PIN 碼：`);
-  if (!pin) return;
   try {
-    await api('POST', `/api/send/${job.id}/dismiss`);
-    const r = await api('POST', '/api/send', { ...payload, pin });
+    // 先開新的一筆再移除舊的：移除紀錄時會刪掉沒有其他紀錄用到的暫存檔
+    const r = await api('POST', '/api/send', pin ? { ...payload, pin } : payload);
     jobPayloads.set(r.jobId, payload);
+    await api('POST', `/api/send/${job.id}/dismiss`).catch(() => {});
   } catch (e) {
     toast(e.message, 'warn');
   }
+}
+
+function retryWithPin(job) {
+  if (!resendPayload(job)) return toast('無法重送，請重新選擇檔案再傳一次', 'warn');
+  const pin = prompt(`「${job.target.alias}」要求輸入 PIN 碼：`);
+  if (pin) resend(job, pin);
 }
 
 let countdownTimer = null;
@@ -349,16 +372,6 @@ function removeItem(item) {
   renderSelection();
 }
 
-// 傳送完成的檔案移出已選清單（伺服器也已刪掉它們的暫存檔），下一次傳送才不會再帶上；
-// 失敗、被拒或取消的留著，方便直接再傳一次
-function dropSentFromSelection() {
-  const sent = new Set(state.sendJobs.filter((j) => j.status === 'done').flatMap((j) => j.stagedIds ?? []));
-  const left = selection.filter((s) => !(s.stagedId && sent.has(s.stagedId)));
-  if (left.length === selection.length) return;
-  selection.splice(0, selection.length, ...left);
-  renderSelection();
-}
-
 function renderSelection() {
   $('selected').replaceChildren(...selection.map((s) => el('li', {},
     el('span', { class: 'fname', title: s.file.name }, s.file.name),
@@ -394,14 +407,20 @@ document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () 
 }));
 
 $('send').addEventListener('click', async () => {
+  const sending = tab === 'files' ? [...selection] : [];
   const payload = tab === 'files'
-    ? { fingerprint: selectedDevice, stagedIds: selection.map((s) => s.stagedId) }
+    ? { fingerprint: selectedDevice, stagedIds: sending.map((s) => s.stagedId) }
     : { fingerprint: selectedDevice, text: $('text').value };
   $('send').disabled = true;
   try {
     const r = await api('POST', '/api/send', payload);
     jobPayloads.set(r.jobId, payload);
-    if (tab === 'text') $('text').value = '';
+    if (payload.text != null) $('text').value = '';
+    // 送出的檔案改由下方的傳送紀錄顯示（含檔名），不留在待傳送清單，免得下一次又被一起送出。
+    // 不刪暫存檔：那筆傳送還要用，伺服器會在完成或移除紀錄時刪
+    const left = selection.filter((s) => !sending.includes(s));
+    selection.splice(0, selection.length, ...left);
+    renderSelection();
   } catch (e) {
     toast(e.message, 'warn');
   }

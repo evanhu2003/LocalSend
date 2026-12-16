@@ -121,7 +121,7 @@ export class Sender {
     const ids = [...this.state.sendJobs.keys()];
     for (const old of ids.slice(0, Math.max(0, ids.length - 20))) {
       const j = this.state.sendJobs.get(old);
-      if (!['waiting', 'sending'].includes(j.status)) this.state.sendJobs.delete(old);
+      if (!['waiting', 'sending'].includes(j.status)) this.forget(j);
     }
     this.state.changed();
     this.run(job, pin).catch((e) => {
@@ -139,16 +139,22 @@ export class Sender {
   }
 
   /**
-   * 傳送完成的檔案離開暫存區，網頁也會把它們移出已選清單，下一次傳送才不會再帶上。
-   * 和官方 App 一樣只在完成時清：失敗、被拒或取消時留著，讓使用者直接再傳一次。
-   * 其他還沒結束的工作（等待中、傳送中、等輸入 PIN 重送）用到的暫存檔先留著。
+   * 網頁按下傳送後，檔案就離開待傳送清單、歸這筆傳送紀錄所有。
+   * 傳送完成，或紀錄從列表移除時，刪掉暫存檔；但列表上其他還沒完成的紀錄
+   * （進行中，或失敗、被拒、取消、要 PIN 而可以「重送」的）用到的先留著。
    */
   releaseStaged(job) {
     const inUse = new Set();
     for (const j of this.state.sendJobs.values()) {
-      if (j !== job && ['waiting', 'sending', 'pin_required'].includes(j.status)) for (const id of j.stagedIds) inUse.add(id);
+      if (j !== job && j.status !== 'done') for (const id of j.stagedIds) inUse.add(id);
     }
     for (const id of job.stagedIds) if (!inUse.has(id)) this.unstage(id);
+  }
+
+  /** 從列表移除，順便刪掉不再有紀錄用到的暫存檔 */
+  forget(job) {
+    this.state.sendJobs.delete(job.id);
+    this.releaseStaged(job);
   }
 
   async run(job, pin) {
@@ -342,7 +348,7 @@ export class Sender {
   dismiss(jobId) {
     const job = this.state.sendJobs.get(jobId);
     if (!job || ['waiting', 'sending'].includes(job.status)) return false;
-    this.state.sendJobs.delete(jobId);
+    this.forget(job);
     this.state.changed();
     return true;
   }
