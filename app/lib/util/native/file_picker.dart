@@ -270,14 +270,23 @@ Future<void> _pickMedia(BuildContext context, Ref ref) async {
   });
 
   if (result != null) {
-    await ref
-        .redux(selectedSendingFilesProvider)
-        .dispatchAsync(
-          AddFilesAction(
-            files: result,
-            converter: CrossFileConverters.convertAssetEntity,
-          ),
-        );
+    try {
+      await ref
+          .redux(selectedSendingFilesProvider)
+          .dispatchAsync(
+            AddFilesAction(
+              files: result,
+              converter: CrossFileConverters.convertAssetEntity,
+            ),
+          );
+    } catch (e, st) {
+      // A thrown converter used to escape this action, so the add-file sheet
+      // stayed open and the device tap never started the session.
+      _logger.warning('Failed to add picked media', e, st);
+      if (context.mounted) {
+        await showDialog<void>(context: context, builder: (_) => const NoPermissionDialog());
+      }
+    }
   }
 }
 

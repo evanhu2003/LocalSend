@@ -79,8 +79,13 @@ class AddFileDialog extends StatelessWidget {
             filled: true,
             onTap: () async {
               final ref = context.ref;
-              await ref.global.dispatchAsync(PickFileAction(option: option, context: context));
-              ref.global.dispatch(NavigateAction.popUntilRoot());
+              try {
+                await ref.global.dispatchAsync(PickFileAction(option: option, context: context));
+              } finally {
+                // Close the sheet even when picking throws, so the caller
+                // (a device tap) can continue with whatever was selected.
+                ref.global.dispatch(NavigateAction.popUntilRoot());
+              }
             },
           );
         }),

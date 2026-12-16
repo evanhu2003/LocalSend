@@ -9,12 +9,44 @@ import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/rust/api/metadata.dart';
 import 'package:localsend_isolates/util/file_path_helper.dart';
 import 'package:share_handler/share_handler.dart';
+import 'package:uri_content/uri_content.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 /// Utility functions to convert third party models to common [CrossFile] model.
 class CrossFileConverters {
   static Future<CrossFile> convertAssetEntity(AssetEntity asset) async {
-    final file = (await asset.originFile)!;
+    // Android 10+ does not let dart:io open another app's MediaStore file by its
+    // DATA path. originFile then comes back null or file.length() throws, the
+    // picker action dies, and tapping a device never reaches startSession.
+    // The content URI is what the upload path already reads through a file descriptor.
+    //
+    // No photo_manager call is made here: on Android they all wait in one shared
+    // native queue, which the asset picker fills with album counts and thumbnails
+    // that keep running after it closes. Waiting behind them held the picked file
+    // back for ~20 s, so the send page only appeared long after the device tap.
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final uri = _mediaStoreUri(asset);
+      if (uri != null) {
+        final title = asset.title;
+        return CrossFile(
+          // Android fills title from DISPLAY_NAME when the asset is queried.
+          name: title != null && title.isNotEmpty ? title : await asset.titleAsync,
+          fileType: asset.type == AssetType.video ? FileType.video : FileType.image,
+          size: await _uriContent.getContentLength(uri) ?? await asset.fileSize,
+          thumbnail: null,
+          asset: asset,
+          path: uri.toString(),
+          bytes: null,
+          lastModified: _rfc3339FromUnixSeconds(asset.modifiedDateSecond),
+          lastAccessed: null,
+        );
+      }
+    }
+
+    final file = await asset.originFile ?? await asset.file;
+    if (file == null) {
+      throw StateError('Media file is not available (${asset.id})');
+    }
     final metadata = await readFileMetadata(path: file.path);
     return CrossFile(
       name: await asset.titleAsync,
@@ -111,4 +143,31 @@ extension CompareFile on CrossFile {
   bool isSameFile({required CrossFile otherFile}) {
     return (path ?? '') == (otherFile.path ?? '');
   }
+}
+
+// Follows defaultTargetPlatform like the Android branch that uses it;
+// uri_content would otherwise decide by dart:io on its own.
+final _uriContent = UriContent(internalPlatform: defaultTargetPlatform);
+
+/// The URI photo_manager's getMediaUrl returns on Android
+/// (`MediaStore.*.Media.EXTERNAL_CONTENT_URI` + id), built without asking it.
+Uri? _mediaStoreUri(AssetEntity asset) {
+  final collection = switch (asset.type) {
+    AssetType.image => 'images',
+    AssetType.video => 'video',
+    AssetType.audio => 'audio',
+    AssetType.other => null,
+  };
+  if (collection == null) {
+    return null;
+  }
+  return Uri(scheme: 'content', host: 'media', pathSegments: ['external', collection, 'media', asset.id]);
+}
+
+/// MediaStore stores timestamps as unix seconds. `0` means unknown.
+String? _rfc3339FromUnixSeconds(int? seconds) {
+  if (seconds == null || seconds <= 0) {
+    return null;
+  }
+  return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true).toIso8601String();
 }
