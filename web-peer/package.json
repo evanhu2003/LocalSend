@@ -6,7 +6,8 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js --open"
+    "start": "node server.js --open",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"

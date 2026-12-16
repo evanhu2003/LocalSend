@@ -101,7 +101,7 @@ export class AppState extends EventEmitter {
       },
       sendJobs: [...this.sendJobs.values()].map((j) => ({
         id: j.id, target: j.target, status: j.status, message: j.message ?? null,
-        files: pickFiles(j.files), createdAt: j.createdAt, isText: !!j.text,
+        files: pickFiles(j.files), createdAt: j.createdAt, isText: !!j.text, stagedIds: j.stagedIds ?? [],
       })),
       messages: this.messages.slice(-50),
     };

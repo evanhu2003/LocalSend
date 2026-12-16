@@ -73,7 +73,7 @@ function connect() {
   const es = new EventSource('/api/events');
   es.addEventListener('open', () => { $('conn').textContent = '已連線'; $('conn').className = 'conn on'; });
   es.addEventListener('error', () => { $('conn').textContent = '與本機服務中斷，重新連線中…'; $('conn').className = 'conn off'; });
-  es.addEventListener('state', (e) => { state = JSON.parse(e.data); render(); });
+  es.addEventListener('state', (e) => { state = JSON.parse(e.data); dropSentFromSelection(); render(); });
   es.addEventListener('notice', (e) => {
     const n = JSON.parse(e.data);
     toast(n.text, n.level === 'incoming' ? 'info' : n.level);
@@ -294,12 +294,25 @@ async function loadReceived() {
 }
 
 /* ---------- 選擇檔案並暫存到本機服務（串流上傳，不整個讀進記憶體） ---------- */
+// 瀏覽器不提供檔案的完整路徑，用檔名、大小、修改時間都相同來認定是同一個檔案
+const fileKey = (f) => `${f.name}\n${f.size}\n${f.lastModified}`;
+
 function addFiles(list) {
+  // 暫存失敗的不算：讓使用者可以重新加入同一個檔案再試一次
+  const have = new Set(selection.filter((s) => s.status !== 'error').map((s) => fileKey(s.file)));
+  const dup = [];
   for (const file of list) {
+    const k = fileKey(file);
+    if (have.has(k)) {
+      dup.push(file.name);
+      continue;
+    }
+    have.add(k);
     const item = { key: Math.random().toString(36).slice(2), file, stagedId: null, progress: 0, status: 'uploading', error: null, xhr: null };
     selection.push(item);
     stageFile(item);
   }
+  if (dup.length) toast(dup.length === 1 ? `「${dup[0]}」已經在清單裡了` : `${dup.length} 個檔案已經在清單裡了，沒有重複加入`);
   renderSelection();
 }
 
@@ -333,6 +346,16 @@ function removeItem(item) {
   if (i >= 0) selection.splice(i, 1);
   item.xhr?.abort();
   if (item.stagedId) api('DELETE', `/api/stage/${item.stagedId}`).catch(() => {});
+  renderSelection();
+}
+
+// 傳送完成的檔案移出已選清單（伺服器也已刪掉它們的暫存檔），下一次傳送才不會再帶上；
+// 失敗、被拒或取消的留著，方便直接再傳一次
+function dropSentFromSelection() {
+  const sent = new Set(state.sendJobs.filter((j) => j.status === 'done').flatMap((j) => j.stagedIds ?? []));
+  const left = selection.filter((s) => !(s.stagedId && sent.has(s.stagedId)));
+  if (left.length === selection.length) return;
+  selection.splice(0, selection.length, ...left);
   renderSelection();
 }
 

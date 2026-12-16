@@ -133,8 +133,22 @@ export class Sender {
   setStatus(job, status, message = null) {
     job.status = status;
     job.message = message;
+    if (status === 'done') this.releaseStaged(job);
     this.state.changed();
     log(`傳送給 ${job.target.alias}：${status}${message ? '（' + message + '）' : ''}`);
+  }
+
+  /**
+   * 傳送完成的檔案離開暫存區，網頁也會把它們移出已選清單，下一次傳送才不會再帶上。
+   * 和官方 App 一樣只在完成時清：失敗、被拒或取消時留著，讓使用者直接再傳一次。
+   * 其他還沒結束的工作（等待中、傳送中、等輸入 PIN 重送）用到的暫存檔先留著。
+   */
+  releaseStaged(job) {
+    const inUse = new Set();
+    for (const j of this.state.sendJobs.values()) {
+      if (j !== job && ['waiting', 'sending', 'pin_required'].includes(j.status)) for (const id of j.stagedIds) inUse.add(id);
+    }
+    for (const id of job.stagedIds) if (!inUse.has(id)) this.unstage(id);
   }
 
   async run(job, pin) {
