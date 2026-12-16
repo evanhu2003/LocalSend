@@ -11,6 +11,7 @@ import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/open_file.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
@@ -347,7 +348,8 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
                 final savedToGallery = receiveSession?.files[file.id]?.savedToGallery ?? false;
 
                 final String? filePath;
-                if (receiveSession != null && fileStatus == FileStatus.finished && !savedToGallery) {
+                if (receiveSession != null && fileStatus == FileStatus.finished) {
+                  // A gallery save carries the content URI of the gallery item on Android 10+, otherwise null.
                   filePath = receiveSession.files[file.id]!.path;
                 } else if (sendSession != null) {
                   filePath = sendSession.files[file.id]!.path;
@@ -382,14 +384,23 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
                   asset = null;
                 }
 
+                final Future<void> Function()? openReceivedFile;
+                if (receiveSession == null || fileStatus != FileStatus.finished) {
+                  openReceivedFile = null;
+                } else if (filePath != null) {
+                  openReceivedFile = () => openFile(context, file.fileType, filePath!);
+                } else if (savedToGallery && checkPlatform([TargetPlatform.android])) {
+                  // Saved without a URI to the item (Android 9 and older): the gallery is the closest.
+                  openReceivedFile = android_channel.openGallery;
+                } else {
+                  openReceivedFile = null;
+                }
+
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 5),
                   child: InkWell(
-                    splashColor: Colors.transparent,
-                    splashFactory: NoSplash.splashFactory,
-                    highlightColor: Colors.transparent,
-                    hoverColor: Colors.transparent,
-                    onTap: filePath != null && receiveSession != null ? () async => openFile(context, file.fileType, filePath!) : null,
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: openReceivedFile,
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
@@ -471,6 +482,12 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
                             ],
                           ),
                         ),
+                        if (openReceivedFile != null)
+                          // Shows that a received file can be opened by tapping its row.
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: Icon(Icons.open_in_new, size: 20, color: Theme.of(context).colorScheme.primary),
+                          ),
                         if (sendSession != null && fileStatus == FileStatus.failed)
                           IconButton(
                             icon: const Icon(Icons.refresh),

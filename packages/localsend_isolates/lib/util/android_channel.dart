@@ -25,6 +25,23 @@ Future<void> scanFileAndroid({required String path}) async {
   }
 }
 
+/// Copies the file at [path] into the shared Pictures ([isImage]) or Movies
+/// collection under [displayName].
+///
+/// Returns the content URI of the new gallery item, or `null` below Android 10,
+/// where the caller has to save it another way.
+Future<String?> saveToGalleryAndroid({
+  required String path,
+  required String displayName,
+  required bool isImage,
+}) async {
+  return _methodChannel.invokeMethod<String>('saveToGallery', {
+    'path': path,
+    'displayName': displayName,
+    'isImage': isImage,
+  });
+}
+
 /// Opens [uri] for reading and returns an owned Linux file descriptor.
 ///
 /// The descriptor stays open after this call and must be closed by the native

@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/gen/strings.g.dart';
-import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/open_file.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_isolates/model/file_type.dart';
@@ -78,13 +76,9 @@ class _OpenFileDialogState extends State<OpenFileDialog> {
       content: Text(t.dialogs.openFile.content),
       actions: [
         TextButton(
-          onPressed: () async {
-            if (widget.openGallery && defaultTargetPlatform == TargetPlatform.android) {
-              await android_channel.openGallery();
-            } else {
-              await openFile(context, widget.fileType, widget.filePath);
-            }
-          },
+          // A file saved to the gallery comes with the content URI of its gallery
+          // item (the dialog is not shown without a path), so it opens that file too.
+          onPressed: () async => openFile(context, widget.fileType, widget.filePath),
           child: Text(t.general.open),
         ),
         if (!widget.openGallery)

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:gal/gal.dart';
 import 'package:localsend_isolates/rust/api/filename.dart' as rust_filename;
 import 'package:localsend_isolates/util/android_channel.dart' as android_channel;
@@ -113,14 +114,34 @@ Future<FileSaveTarget> reopenFileSaveTarget(FileSaveTarget target) async {
 ///
 /// Returns (savedToGallery, filePath):
 /// - savedToGallery: true if saved to gallery, false if saved to directory
-/// - filePath: absolute path to file (null when saved to gallery)
+/// - filePath: absolute path to file; when saved to gallery the content URI of
+///   the gallery item on Android 10+, otherwise null
 Future<(bool, String?)> saveCachedFileToGallery({
   required String cachedPath,
   required String destinationDirectory,
   required String fileName,
   required bool isImage,
   required Set<String> createdDirectories,
+  @visibleForTesting bool? isAndroid,
 }) async {
+  if (isAndroid ?? Platform.isAndroid) {
+    // Unlike gal, this hands back the URI of the gallery item, without which
+    // the received file cannot be opened from the app.
+    try {
+      final uri = await android_channel.saveToGalleryAndroid(
+        path: cachedPath,
+        displayName: p.basename(cachedPath),
+        isImage: isImage,
+      );
+      if (uri != null) {
+        await _deleteCachedFile(cachedPath);
+        return (true, uri);
+      }
+    } catch (e) {
+      _logger.warning('Could not save to gallery with a URI, saving with gal instead', e);
+    }
+  }
+
   try {
     isImage ? await Gal.putImage(cachedPath) : await Gal.putVideo(cachedPath);
   } on GalException catch (e) {
@@ -137,12 +158,16 @@ Future<(bool, String?)> saveCachedFileToGallery({
     return (false, fallbackPath);
   }
 
+  await _deleteCachedFile(cachedPath);
+  return (true, null);
+}
+
+Future<void> _deleteCachedFile(String cachedPath) async {
   try {
     await File(cachedPath).delete();
   } catch (e) {
     _logger.warning('Could not delete cached file after saving to gallery', e);
   }
-  return (true, null);
 }
 
 /// Turns the peer-supplied [fileName] into a relative name that stays inside

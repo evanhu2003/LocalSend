@@ -448,7 +448,12 @@ ReceiveSessionState _receiveSession(
           file: f,
           token: null,
           desiredName: f.fileName,
-          path: finished ? '/storage/emulated/0/Download/${f.fileName}' : null,
+          // A gallery save carries the content URI of its gallery item.
+          path: !finished
+              ? null
+              : f.fileType == FileType.image
+              ? 'content://media/external/images/media/${f.id}'
+              : '/storage/emulated/0/Download/${f.fileName}',
           savedToGallery: finished && f.fileType == FileType.image,
           errorMessage: null,
         ),
@@ -1415,6 +1420,36 @@ void main() {
       });
     });
   }
+
+  testWidgets(timeout: const Timeout(Duration(seconds: 120)), 'A received file saved to the gallery opens its gallery item on tap', (tester) async {
+    final server = ServerState(
+      alias: 'Wise Watch',
+      port: 53317,
+      https: true,
+      session: _receiveSession(SessionStatus.finished, finished: true),
+      web: null,
+    );
+    final env = await _setUp(tester, page: 'progress_receiving_open', locale: AppLocale.en, server: server);
+    final transfer = env.container.read(fileTransferProvider);
+    transfer.setStatuses(sessionId: 'rs1', statuses: {for (final f in _files) f.id: FileStatus.finished});
+    final opened = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('org.localsend.localsend_app/localsend'), (call) async {
+      if (call.method == 'openContentUri') {
+        opened.add((call.arguments as Map)['uri'] as String);
+      }
+      return null;
+    });
+
+    await _run(tester, env, () => const ProgressPage(showAppBar: false, closeSessionOnClose: true, sessionId: 'rs1'), () async {
+      // Every finished file shows that its row opens it.
+      expect(find.byIcon(Icons.open_in_new), findsNWidgets(_files.length));
+
+      await tester.tap(find.textContaining('IMG_20261115_093012_HDR.jpg').first);
+      await tester.pump();
+
+      expect(opened, ['content://media/external/images/media/f1']);
+    });
+  });
 }
 
 ViewProvider<ReceivePageVm> _receiveVm({String? message}) {

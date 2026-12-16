@@ -3,6 +3,7 @@ package org.localsend.localsend_app
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
@@ -19,6 +21,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -114,6 +117,8 @@ class MainActivity : FlutterActivity() {
 
                 "scanFile" -> handleScanFile(call, result)
 
+                "saveToGallery" -> handleSaveToGallery(call, result)
+
                 "openContentUri" -> {
                     openUri(context, call.argument<String>("uri")!!)
                     result.success(null)
@@ -192,6 +197,64 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             result.error("SCAN_FAILED", e.message ?: "Failed to scan file", null)
         }
+    }
+
+    /// Copies a received file from the cache into Pictures (images) or Movies (videos),
+    /// where the gal plugin puts them too, but returns the content URI of the new
+    /// item so the file can be opened from the app afterwards.
+    ///
+    /// Returns null below Android 10: RELATIVE_PATH needs scoped storage, so gal
+    /// keeps saving there. The copy runs off the main thread, as videos can be large.
+    private fun handleSaveToGallery(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("path")
+        val displayName = call.argument<String>("displayName")
+        val isImage = call.argument<Boolean>("isImage")
+        if (path.isNullOrBlank() || !File(path).isAbsolute || displayName.isNullOrBlank() || isImage == null) {
+            result.error("INVALID_ARGUMENT", "Expected an absolute path, a display name and isImage", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            result.success(null)
+            return
+        }
+
+        Thread {
+            try {
+                val collection = if (isImage) {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                    put(
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES
+                    )
+                    // Hidden from other apps until the content is complete.
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(collection, values)
+                    ?: throw IOException("MediaStore did not create an item for $displayName")
+                try {
+                    val output = contentResolver.openOutputStream(uri)
+                        ?: throw IOException("Cannot write to $uri")
+                    output.use { out -> File(path).inputStream().use { it.copyTo(out) } }
+                    contentResolver.update(
+                        uri,
+                        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                        null,
+                        null
+                    )
+                } catch (e: Exception) {
+                    contentResolver.delete(uri, null, null)
+                    throw e
+                }
+                runOnUiThread { result.success(uri.toString()) }
+            } catch (e: Exception) {
+                runOnUiThread { result.error("SAVE_FAILED", e.message ?: "Failed to save to gallery", null) }
+            }
+        }.start()
     }
 
     private fun handleGetFileDescriptor(call: MethodCall, result: MethodChannel.Result) {
